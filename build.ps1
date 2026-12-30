@@ -19,5 +19,6 @@ if ($LASTEXITCODE -ne 0) { exit 1 }
 $main = 'doppler.Main'
 $rest = $args
 if ($args.Count -gt 0 -and $args[0] -eq 'test') { $main = 'doppler.Tests'; $rest = @() }
-& "$jdk\bin\java.exe" "-Ddoppler.home=$PSScriptRoot" -cp $out $main $rest
+$classPath = "$out;$PSScriptRoot\src\main\resources"
+& "$jdk\bin\java.exe" "-Ddoppler.home=$PSScriptRoot" -cp $classPath $main $rest
 exit $LASTEXITCODE
