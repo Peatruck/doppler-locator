@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.IntStream;
 
 /** Finds aircraft tones, counts Doppler passes, and spots places where the recording seems to have been cut. */
 public final class ToneScanner {
@@ -28,6 +29,17 @@ public final class ToneScanner {
     /** Frames of steady tone needed on both sides of a jump in pitch before it counts as a cut. */
     private static final int STEADY_FRAMES = 12;
     private static final int MAX_STEADY_BIN_STEP = 4;
+    /** Frames beside a jump in which both tones prove nothing, since an edit may fade one clip into the next. */
+    private static final int CROSSFADE_FRAMES = 6 * Spectrogram.FRAMES_PER_SECOND;
+    /** Frames after those in which both tones must be heard to show that the recording runs on. */
+    private static final int OVERLAP_FRAMES = 5 * Spectrogram.FRAMES_PER_SECOND;
+    /** Average clarity above which the weaker of two overlapping tones is heard. */
+    private static final double MIN_OVERLAP_CLARITY = 1.9;
+    private static final int MAX_OVERLAP_BIN_STEP = 2;
+    /** Bins on each side of the path that its own tone brightens, where no second tone can be told apart from it. */
+    private static final int TONE_REACH = 12;
+    /** Clarity that keeps a tone from being followed through a bin. */
+    private static final float FORBIDDEN = -1000;
     /** Cuts closer together than this many seconds are the same cut. */
     private static final double MIN_SECONDS_BETWEEN_CUTS = 4;
 
@@ -38,6 +50,9 @@ public final class ToneScanner {
     private final int[] path;
     /** How many standard deviations the followed tone stands above the rest of the band in each frame. */
     private final double[] clarity;
+    /** Mean and standard deviation of the brightness across the band in each frame. */
+    private final double[] bandMean;
+    private final double[] bandDeviation;
     private final boolean[] audible;
 
     private ToneScanner(float[] samples) {
@@ -45,7 +60,10 @@ public final class ToneScanner {
         spectrogram = new Spectrogram(samples);
         frames = spectrogram.frames();
         path = followStrongestTones();
-        clarity = measureClarity();
+        bandMean = new double[frames];
+        bandDeviation = new double[frames];
+        measureBand();
+        clarity = IntStream.range(0, frames).mapToDouble(frame -> clarityAt(frame, path[frame])).toArray();
         audible = findAudibleFrames();
         bridgeShortGaps();
     }
@@ -95,8 +113,7 @@ public final class ToneScanner {
         return followed;
     }
 
-    private double[] measureClarity() {
-        double[] result = new double[frames];
+    private void measureBand() {
         for (int frame = 0; frame < frames; frame++) {
             double sum = 0;
             double sumOfSquares = 0;
@@ -106,10 +123,13 @@ public final class ToneScanner {
                 sumOfSquares += value * value;
             }
             double mean = sum / PropellerBand.BINS;
-            double deviation = Math.sqrt(sumOfSquares / PropellerBand.BINS - mean * mean + SMALLEST_VARIANCE);
-            result[frame] = (brightness(frame, path[frame]) - mean) / deviation;
+            bandMean[frame] = mean;
+            bandDeviation[frame] = Math.sqrt(sumOfSquares / PropellerBand.BINS - mean * mean + SMALLEST_VARIANCE);
         }
-        return result;
+    }
+
+    private double clarityAt(int frame, int bandBin) {
+        return (brightness(frame, bandBin) - bandMean[frame]) / bandDeviation[frame];
     }
 
     private boolean[] findAudibleFrames() {
@@ -155,8 +175,10 @@ public final class ToneScanner {
     private List<Double> findCuts() {
         List<Double> cuts = new ArrayList<>(BackgroundStepDetector.find(samples));
         for (int frame = STEADY_FRAMES + 1; frame < frames - STEADY_FRAMES; frame++) {
-            // A clear tone that changes pitch instantly on both sides of one moment means missing time.
-            if (jumpsAt(frame) && isSteady(frame - STEADY_FRAMES, frame) && isSteady(frame, frame + STEADY_FRAMES)) {
+            // A clear tone that changes pitch instantly on both sides of one moment means missing time, unless both
+            // tones are heard long before and after it. Then the path has only moved to another aircraft.
+            if (jumpsAt(frame) && isSteady(frame - STEADY_FRAMES, frame) && isSteady(frame, frame + STEADY_FRAMES)
+                && !isSwitchOfAircraft(frame)) {
                 double time = Spectrogram.frameTime(frame);
                 if (cuts.stream().noneMatch(cut -> Math.abs(cut - time) < MIN_SECONDS_BETWEEN_CUTS)) {
                     cuts.add(time);
@@ -177,6 +199,42 @@ public final class ToneScanner {
             meanClarity += clarity[frame] / (to - from);
         }
         return meanClarity > MIN_CLARITY;
+    }
+
+    /**
+     * Whether the tones on both sides of a jump go on beyond it. Both must, because overlooking a real cut rules out
+     * the right place, while a false cut only lets in more wrong ones.
+     */
+    private boolean isSwitchOfAircraft(int jump) {
+        return clarityBeyondJump(jump - 1, 1) > MIN_OVERLAP_CLARITY
+            && clarityBeyondJump(jump, -1) > MIN_OVERLAP_CLARITY;
+    }
+
+    /**
+     * Follows a tone past a jump, where the path has left it, and gives its average clarity there.
+     *
+     * @param lastFrame the path's last frame on the tone, right beside the jump
+     * @param direction 1 to follow the tone forwards in time, or -1 for backwards
+     * @return the clarity, or 0 when the recording ends too soon to tell
+     */
+    private double clarityBeyondJump(int lastFrame, int direction) {
+        int length = CROSSFADE_FRAMES + OVERLAP_FRAMES;
+        int farthestFrame = lastFrame + direction * length;
+        if (farthestFrame < 0 || farthestFrame >= frames) {
+            return 0;
+        }
+        float[][] levels = new float[length][PropellerBand.BINS];
+        for (int i = 0; i < length; i++) {
+            int distance = i + 1;
+            int frame = lastFrame + direction * distance;
+            for (int bin = 0; bin < PropellerBand.BINS; bin++) {
+                boolean isReachable = Math.abs(bin - path[lastFrame]) <= MAX_OVERLAP_BIN_STEP * distance;
+                boolean isOnPath = Math.abs(bin - path[frame]) <= TONE_REACH;
+                levels[i][bin] = isReachable && !isOnPath ? (float) clarityAt(frame, bin) : FORBIDDEN;
+            }
+        }
+        int[] tone = SmoothPath.strongest(levels, MAX_OVERLAP_BIN_STEP, PropellerBand.COST_PER_BIN).positions();
+        return IntStream.range(CROSSFADE_FRAMES, length).mapToDouble(i -> levels[i][tone[i]]).average().orElseThrow();
     }
 
     private List<Tone> findTones(List<Double> cuts) {

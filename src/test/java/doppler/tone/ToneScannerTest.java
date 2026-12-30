@@ -6,9 +6,14 @@ import static doppler.audio.AudioSettings.SAMPLE_RATE;
 
 import doppler.TestRunner;
 import java.util.Random;
+import java.util.function.DoubleUnaryOperator;
 
 public final class ToneScannerTest {
     private static final double CUT_TIME = 100;
+    private static final int RECORDING_SECONDS = 200;
+    /** Strengths of a propeller's first three harmonics. */
+    private static final double[] HARMONICS = {1, 0.6, 0.4};
+    private static final double LOUDNESS = 1.6;
 
     private ToneScannerTest() {}
 
@@ -33,6 +38,64 @@ public final class ToneScannerTest {
             ScanResult heardInNoise = ToneScanner.scan(noise);
             assertTrue(heardInNoise.passCount() == 0 && heardInNoise.cuts().isEmpty(), "noise gave passes or cuts");
         });
+
+        runner.test("a switch from one aircraft to the next is not a cut, but a faded edit is", () -> {
+            Flyby first = new Flyby(109, 58, 25);
+            Flyby second = new Flyby(116, 152, 25);
+            ScanResult unedited = ToneScanner.scan(recordingOf(first, second, time -> 1, time -> 1));
+            assertTrue(unedited.tones().size() == 2, "expected 2 tones, got " + unedited.tones().size());
+            assertTrue(unedited.cuts().isEmpty(), "expected no cuts, got " + unedited.cuts());
+
+            double fadeSeconds = 8;
+            DoubleUnaryOperator fadeIn = time -> Math.clamp((time - CUT_TIME) / fadeSeconds + 0.5, 0, 1);
+            DoubleUnaryOperator fadeOut = time -> 1 - fadeIn.applyAsDouble(time);
+            ScanResult edited = ToneScanner.scan(recordingOf(first, second, fadeOut, fadeIn));
+            assertTrue(edited.cuts().size() == 1, "expected 1 cut, got " + edited.cuts());
+            assertNear(CUT_TIME, edited.cuts().get(0), fadeSeconds / 2);
+        });
+    }
+
+    /**
+     * An aircraft going by.
+     *
+     * @param pitch       pitch in Hz as it passes
+     * @param passTime    seconds into the recording at which it passes
+     * @param loudSeconds seconds from then until it has faded to 70 % of its greatest loudness
+     */
+    private record Flyby(double pitch, double passTime, double loudSeconds) {
+        double pitchAt(double time) {
+            return pitch * (1 - 0.13 * Math.tanh((time - passTime) / 8));
+        }
+
+        double loudnessAt(double time) {
+            return LOUDNESS / Math.hypot(1, (time - passTime) / loudSeconds);
+        }
+    }
+
+    /** Two aircraft in noise, each with its own volume over time. */
+    private static float[] recordingOf(Flyby first, Flyby second, DoubleUnaryOperator firstVolume,
+                                       DoubleUnaryOperator secondVolume) {
+        Random random = new Random(8);
+        float[] recording = new float[RECORDING_SECONDS * SAMPLE_RATE];
+        double firstPhase = 0;
+        double secondPhase = 0;
+        for (int i = 0; i < recording.length; i++) {
+            double time = i / (double) SAMPLE_RATE;
+            firstPhase += 2 * Math.PI * first.pitchAt(time) / SAMPLE_RATE;
+            secondPhase += 2 * Math.PI * second.pitchAt(time) / SAMPLE_RATE;
+            recording[i] = (float) (random.nextGaussian()
+                + firstVolume.applyAsDouble(time) * first.loudnessAt(time) * harmonicSum(firstPhase)
+                + secondVolume.applyAsDouble(time) * second.loudnessAt(time) * harmonicSum(secondPhase));
+        }
+        return recording;
+    }
+
+    private static double harmonicSum(double phase) {
+        double sum = 0;
+        for (int i = 0; i < HARMONICS.length; i++) {
+            sum += HARMONICS[i] * Math.sin((i + 1) * phase);
+        }
+        return sum;
     }
 
     /** One aircraft goes by at 50 s. After the cut there is another, which goes by at 150 s. */
