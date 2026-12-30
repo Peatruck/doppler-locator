@@ -54,6 +54,8 @@ public final class ToneScanner {
     private final double[] bandMean;
     private final double[] bandDeviation;
     private final boolean[] audible;
+    /** Frames in which the path was taken from a fast pass, where the pitch may change quickly. */
+    private final boolean[] isFastPass;
 
     private ToneScanner(float[] samples) {
         this.samples = samples;
@@ -65,12 +67,14 @@ public final class ToneScanner {
         measureBand();
         clarity = IntStream.range(0, frames).mapToDouble(frame -> clarityAt(frame, path[frame])).toArray();
         audible = findAudibleFrames();
+        isFastPass = new boolean[frames];
         bridgeShortGaps();
     }
 
     public static ScanResult scan(float[] samples) {
         ToneScanner scanner = new ToneScanner(samples);
         List<Double> cuts = scanner.findCuts();
+        scanner.followFastPasses(cuts);
         return new ScanResult(samples.length / (double) AudioSettings.SAMPLE_RATE, scanner.findTones(cuts), cuts);
     }
 
@@ -92,8 +96,7 @@ public final class ToneScanner {
                 int lowestStep = Math.max(-PropellerBand.MAX_BIN_STEP, -bin);
                 int highestStep = Math.min(PropellerBand.MAX_BIN_STEP, bins - 1 - bin);
                 for (int step = lowestStep; step <= highestStep; step++) {
-                    float total = bestTotals[bin + step]
-                        - PropellerBand.COST_PER_BIN * Math.abs(step) - COST_PER_SQUARED_BIN * step * step;
+                    float total = bestTotals[bin + step] - stepCost(step);
                     if (total > bestTotal) {
                         bestTotal = total;
                         bestSource = bin + step;
@@ -111,6 +114,11 @@ public final class ToneScanner {
             bin = previousBin[frame][bin];
         }
         return followed;
+    }
+
+    /** Brightness lost by moving some bins, other than by a jump. */
+    private static float stepCost(int step) {
+        return PropellerBand.COST_PER_BIN * Math.abs(step) + COST_PER_SQUARED_BIN * step * step;
     }
 
     private void measureBand() {
@@ -165,7 +173,8 @@ public final class ToneScanner {
 
     /** Whether the path leaves its previous pitch for an unrelated one at this frame. */
     private boolean jumpsAt(int frame) {
-        return binStep(frame) > PropellerBand.MAX_BIN_STEP;
+        boolean isWithinFastPass = isFastPass[frame] && isFastPass[frame - 1];
+        return !isWithinFastPass && binStep(frame) > PropellerBand.MAX_BIN_STEP;
     }
 
     private int binStep(int frame) {
@@ -251,7 +260,7 @@ public final class ToneScanner {
                 end++;
             }
             int seconds = (end - frame) / Spectrogram.FRAMES_PER_SECOND;
-            if (seconds >= MIN_TONE_SECONDS) {
+            if (seconds >= MIN_TONE_SECONDS || hasFastPass(frame, end)) {
                 tones.add(toTone(frame, seconds, stretch));
             }
             frame = end;
@@ -259,9 +268,53 @@ public final class ToneScanner {
         return tones;
     }
 
+    /** Corrects the followed path where an aircraft went by too fast for it. */
+    private void followFastPasses(List<Double> cuts) {
+        for (FastPassFinder.Trace trace : FastPassFinder.find(spectrogram)) {
+            int firstFrame = trace.firstFrame();
+            int endFrame = trace.endFrame();
+            int[] fastPath = Arrays.stream(trace.bins()).map(bin -> bin - PropellerBand.FIRST_BIN).toArray();
+            int[] followedPath = Arrays.copyOfRange(path, firstFrame, endFrame);
+            boolean isUncut = stretchAt(firstFrame, cuts) == stretchAt(endFrame - 1, cuts);
+            double followedTotal = totalBrightness(followedPath, firstFrame) - movementCost(firstFrame, endFrame);
+            boolean isBetter = totalBrightness(fastPath, firstFrame) > followedTotal;
+            if (isUncut && isBetter) {
+                System.arraycopy(fastPath, 0, path, firstFrame, fastPath.length);
+                Arrays.fill(audible, firstFrame, endFrame, true);
+                Arrays.fill(isFastPass, firstFrame, endFrame, true);
+            }
+        }
+    }
+
+    /** What the followed path paid for its movements within these frames. */
+    private double movementCost(int firstFrame, int endFrame) {
+        double cost = 0;
+        for (int frame = firstFrame + 1; frame < endFrame; frame++) {
+            cost += jumpsAt(frame) ? JUMP_COST : stepCost(binStep(frame));
+        }
+        return cost;
+    }
+
+    private double totalBrightness(int[] bandBins, int firstFrame) {
+        double sum = 0;
+        for (int i = 0; i < bandBins.length; i++) {
+            sum += brightness(firstFrame + i, bandBins[i]);
+        }
+        return sum;
+    }
+
     private static int stretchAt(int frame, List<Double> cuts) {
         double time = Spectrogram.frameTime(frame);
         return (int) cuts.stream().filter(cut -> cut <= time).count();
+    }
+
+    private boolean hasFastPass(int from, int to) {
+        for (int frame = from; frame < to; frame++) {
+            if (isFastPass[frame]) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Tone toTone(int firstFrame, int seconds, int stretch) {
