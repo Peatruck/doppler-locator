@@ -64,6 +64,12 @@ public final class ToneScannerTest {
                 .orElseThrow().time();
             assertNear(passTime + closestDistance / SPEED_OF_SOUND, heardTime, 2);
         });
+
+        runner.test("a tune that steps downwards is not a pass", () -> {
+            double[] notes = {130.8, 130.8, 130.8, 130.8, 123.5, 110, 98, 92.5, 92.5, 92.5, 92.5};
+            ScanResult heard = ToneScanner.scan(recordingOfTune(notes, 30, 1));
+            assertTrue(heard.passCount() == 0, "expected no passes, got " + heard.passCount());
+        });
     }
 
     /**
@@ -119,6 +125,22 @@ public final class ToneScannerTest {
             phase += 2 * Math.PI * pitch / (1 + recedingSpeed / SPEED_OF_SOUND) / SAMPLE_RATE;
             double loudness = 2.5 * Math.min(1.5, 200 / distance);
             recording[i] = (float) (random.nextGaussian() + loudness * harmonicSum(phase));
+        }
+        return recording;
+    }
+
+    /** Notes played one after another in noise, with quiet before and after. Pitches are in Hz. */
+    private static float[] recordingOfTune(double[] notes, double startTime, double secondsPerNote) {
+        Random random = new Random(5);
+        float[] recording = new float[90 * SAMPLE_RATE];
+        double phase = 0;
+        for (int i = 0; i < recording.length; i++) {
+            recording[i] = (float) random.nextGaussian();
+            int note = (int) Math.floor((i / (double) SAMPLE_RATE - startTime) / secondsPerNote);
+            if (note >= 0 && note < notes.length) {
+                phase += 2 * Math.PI * notes[note] / SAMPLE_RATE;
+                recording[i] += (float) (LOUDNESS * harmonicSum(phase));
+            }
         }
         return recording;
     }
