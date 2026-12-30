@@ -14,6 +14,7 @@ public final class ToneScannerTest {
     /** Strengths of a propeller's first three harmonics. */
     private static final double[] HARMONICS = {1, 0.6, 0.4};
     private static final double LOUDNESS = 1.6;
+    private static final double SPEED_OF_SOUND = 340;
 
     private ToneScannerTest() {}
 
@@ -53,6 +54,16 @@ public final class ToneScannerTest {
             assertTrue(edited.cuts().size() == 1, "expected 1 cut, got " + edited.cuts());
             assertNear(CUT_TIME, edited.cuts().get(0), fadeSeconds / 2);
         });
+
+        runner.test("a fast, close pass is counted once, at the right time", () -> {
+            double passTime = 45;
+            double closestDistance = 150;
+            ScanResult heard = ToneScanner.scan(recordingOfFastPass(110, passTime, 90, closestDistance));
+            assertTrue(heard.passCount() == 1, "expected 1 pass, got " + heard.passCount());
+            double heardTime = heard.tones().stream().flatMap(tone -> tone.passes().stream()).findFirst()
+                .orElseThrow().time();
+            assertNear(passTime + closestDistance / SPEED_OF_SOUND, heardTime, 2);
+        });
     }
 
     /**
@@ -88,6 +99,37 @@ public final class ToneScannerTest {
                 + secondVolume.applyAsDouble(time) * second.loudnessAt(time) * harmonicSum(secondPhase));
         }
         return recording;
+    }
+
+    /**
+     * An aircraft flying straight past in noise.
+     *
+     * @param passTime        seconds into the recording at which it is closest
+     * @param speed           in metres per second
+     * @param closestDistance in metres
+     */
+    private static float[] recordingOfFastPass(double pitch, double passTime, double speed, double closestDistance) {
+        Random random = new Random(3);
+        float[] recording = new float[90 * SAMPLE_RATE];
+        double phase = 0;
+        for (int i = 0; i < recording.length; i++) {
+            double timeMade = timeMade(i / (double) SAMPLE_RATE - passTime, speed, closestDistance);
+            double distance = Math.hypot(speed * timeMade, closestDistance);
+            double recedingSpeed = speed * speed * timeMade / distance;
+            phase += 2 * Math.PI * pitch / (1 + recedingSpeed / SPEED_OF_SOUND) / SAMPLE_RATE;
+            double loudness = 2.5 * Math.min(1.5, 200 / distance);
+            recording[i] = (float) (random.nextGaussian() + loudness * harmonicSum(phase));
+        }
+        return recording;
+    }
+
+    /** When a sound left the aircraft, from when it was heard. Both are in seconds after it was closest. */
+    private static double timeMade(double timeHeard, double speed, double closestDistance) {
+        double time = timeHeard;
+        for (int i = 0; i < 30; i++) {
+            time = timeHeard - Math.hypot(speed * time, closestDistance) / SPEED_OF_SOUND;
+        }
+        return time;
     }
 
     private static double harmonicSum(double phase) {
