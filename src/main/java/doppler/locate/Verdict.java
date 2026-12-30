@@ -15,8 +15,11 @@ public enum Verdict {
      */
     public static final double MAX_STRONG_MISFIT = 0.0050;
     private static final double MIN_STRONG_LEAD = 10;
-    /** Places closer than this many metres are the same answer. */
-    private static final double SAME_ANSWER_DISTANCE = 1500;
+    /**
+     * Places closer than this many metres are the same answer. A strong match can be wrong by this much. In simulated
+     * clips, equally good places were found from about 1000 m apart.
+     */
+    private static final double SAME_ANSWER_DISTANCE = 800;
 
     /** Judges the places, given best first. */
     public static Verdict of(List<Place> places) {

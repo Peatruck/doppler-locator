@@ -27,11 +27,14 @@ public final class PlaceSearchTest {
 
     private static final double RECORDING_START = 1_780_000_000.0;
     private static final SearchWindow WINDOW = new SearchWindow(RECORDING_START - 600, RECORDING_START + 600);
+    private static final SearchWindow CLOSE_WINDOW = new SearchWindow(RECORDING_START - 120, RECORDING_START + 120);
     /** Seconds into the recording at which the first tone begins, and from each tone to the next. */
     private static final double FIRST_TONE_START = 25;
     private static final double TONE_INTERVAL = 110;
     private static final int TONE_SECONDS = 70;
     private static final int UNRELATED_FLIGHTS = 25;
+    /** Random seeds of flights for which the search once missed the true place. */
+    private static final int[] HARD_SEEDS = {30, 32, 67, 95};
 
     private PlaceSearchTest() {}
 
@@ -56,11 +59,42 @@ public final class PlaceSearchTest {
             System.out.printf("        off by %.0f m and %.1f s%n", error, timeError);
             assertNear(0, error, 150);
             assertNear(0, timeError, 2.5);
-            assertTrue(Verdict.of(places) == Verdict.STRONG, "should be a strong match");
+            // Two of the unrelated flights also fit fairly well, six minutes later. A closer time rules them out.
+            assertTrue(Verdict.of(places) == Verdict.SEVERAL, "a second place should also fit");
+            List<Place> placesNearTime =
+                new PlaceSearch(tones, allFlights, FLAT_LAND, STILL_AIR, CLOSE_WINDOW).solve(20).places();
+            assertNear(0, placesNearTime.get(0).point().distanceTo(LISTENER), 150);
+            assertTrue(Verdict.of(placesNearTime) == Verdict.STRONG, "should be a strong match");
 
-            List<Place> wrongPlaces = new PlaceSearch(tones, unrelatedFlights, FLAT_LAND, STILL_AIR, WINDOW)
+            List<Place> wrongPlaces = new PlaceSearch(tones, unrelatedFlights, FLAT_LAND, STILL_AIR, CLOSE_WINDOW)
                 .solve(20).places();
             assertTrue(Verdict.of(wrongPlaces) == Verdict.NONE, "unrelated flights should not match");
+        });
+
+        runner.test("a match is not strong when a place 1 km away fits as well", () -> {
+            Place best = placeWithEvidence(0, -2);
+            assertTrue(Verdict.of(List.of(best, placeWithEvidence(1000, -3))) == Verdict.SEVERAL,
+                "1 km apart is two answers");
+            assertTrue(Verdict.of(List.of(best, placeWithEvidence(500, -3))) == Verdict.STRONG,
+                "500 m apart is one answer");
+        });
+
+        runner.test("the true place is listed even when nearly straight flights also fit elsewhere", () -> {
+            LocalFrame frame = new LocalFrame(LISTENER);
+            for (int seed : HARD_SEEDS) {
+                Random random = new Random(seed);
+                List<FlightTrack> flights = List.of(
+                    nearlyStraightFlight("s0/C172", RECORDING_START + 60, frame, random),
+                    nearlyStraightFlight("s1/C172", RECORDING_START + 60 + TONE_INTERVAL, frame, random));
+                List<Tone> tones = List.of(
+                    toneOf(flights.get(0), frame, 90, FIRST_TONE_START, random),
+                    toneOf(flights.get(1), frame, 98, FIRST_TONE_START + TONE_INTERVAL, random));
+
+                double nearest = new PlaceSearch(tones, flights, FLAT_LAND, STILL_AIR, WINDOW).solve(20).places()
+                    .stream().mapToDouble(place -> place.point().distanceTo(LISTENER)).min().orElseThrow();
+                assertTrue(nearest < 150, "seed " + seed + ": the nearest place listed is " + Math.round(nearest)
+                    + " m away");
+            }
         });
     }
 
@@ -90,6 +124,21 @@ public final class PlaceSearchTest {
                 course.speed * Math.cos(currentHeading), course.speed * Math.sin(currentHeading), 0));
         }
         return new FlightTrack(course.id, fixes);
+    }
+
+    private static Place placeWithEvidence(double metresEast, double evidence) {
+        GeoPoint point = new LocalFrame(LISTENER).toGeo(metresEast, 0);
+        return new Place(point, RECORDING_START, 0.002, evidence, List.of(), 0);
+    }
+
+    /** A flight in any direction, 300 to 1800 m to either side of the listener. */
+    private static FlightTrack nearlyStraightFlight(String id, double passTime, LocalFrame frame, Random random) {
+        double heading = 2 * Math.PI * random.nextDouble();
+        double side = random.nextBoolean() ? 1 : -1;
+        double offset = side * (300 + 1500 * random.nextDouble());
+        double speed = 45 + 35 * random.nextDouble();
+        double turnRate = 0.0006 * random.nextGaussian();
+        return flightPast(frame, new Course(id, heading, offset, passTime, speed, turnRate));
     }
 
     private static List<FlightTrack> unrelatedFlights(Random random) {
