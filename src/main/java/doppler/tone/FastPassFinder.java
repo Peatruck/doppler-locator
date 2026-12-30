@@ -3,6 +3,7 @@ package doppler.tone;
 import doppler.audio.SmoothPath;
 import doppler.audio.Spectrogram;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 
@@ -48,6 +49,20 @@ final class FastPassFinder {
     private static final int TRACE_REACH = 15;
     private static final int MAX_TRACE_STEP = 2;
 
+    /** Frames on each side of the pass in which a gliding tone is compared with a run of musical notes. */
+    private static final int NOTES_REACH = 3 * Spectrogram.FRAMES_PER_SECOND;
+    /** Bins above and below the traced tone in which a note may lie. */
+    private static final int NOTE_RANGE = 45;
+    /** Bins that a held note may drift from one frame to the next. */
+    private static final int MAX_NOTE_DRIFT = 1;
+    /** Contrast that a run of notes loses each time a new note starts. */
+    private static final double NEW_NOTE_COST = 3;
+    /**
+     * Total contrast by which the gliding tone must beat the notes. Three real passes beat them by 7 to 15 and
+     * simulated ones by 10 to 19. In music, real or simulated, the most was 3.1.
+     */
+    private static final double MIN_LEAD_OVER_NOTES = 4.5;
+
     /** Limits and repetitions when solving for the time at which a sound was made. */
     private static final double SEARCH_LIMIT = 100;
     private static final int HALVINGS = 50;
@@ -64,6 +79,10 @@ final class FastPassFinder {
     record Trace(int firstFrame, int passFrame, int[] bins) {
         int endFrame() {
             return firstFrame + bins.length;
+        }
+
+        int binAt(int frame) {
+            return bins[frame - firstFrame];
         }
     }
 
@@ -110,6 +129,7 @@ final class FastPassFinder {
                 traces.add(trace(match));
             }
         }
+        traces.removeIf(this::couldBeNotes);
         traces.sort(Comparator.comparingInt(Trace::firstFrame));
         return traces;
     }
@@ -194,5 +214,44 @@ final class FastPassFinder {
             bins[i] += positions[i];
         }
         return new Trace(firstFrame, match.passFrame(), bins);
+    }
+
+    /**
+     * Whether steady notes with sudden steps between them explain the sound about as well as a gliding tone. Music
+     * whose notes happen to step downwards can lie close to the curve of a pass.
+     */
+    private boolean couldBeNotes(Trace trace) {
+        int firstFrame = Math.max(trace.firstFrame(), trace.passFrame() - NOTES_REACH);
+        int endFrame = Math.min(trace.endFrame(), trace.passFrame() + NOTES_REACH + 1);
+        double glide = 0;
+        for (int frame = firstFrame; frame < endFrame; frame++) {
+            glide += contrast[frame][trace.binAt(frame)];
+        }
+        return glide - bestRunOfNotes(trace, firstFrame, endFrame) < MIN_LEAD_OVER_NOTES;
+    }
+
+    /** Greatest total contrast that a run of notes near the traced tone can collect. */
+    private double bestRunOfNotes(Trace trace, int firstFrame, int endFrame) {
+        double[] totals = new double[Spectrogram.BINS];
+        double bestTotal = 0;
+        for (int frame = firstFrame; frame < endFrame; frame++) {
+            double[] newTotals = new double[totals.length];
+            Arrays.fill(newTotals, Double.NEGATIVE_INFINITY);
+            double startOfNewNote = frame == firstFrame ? 0 : bestTotal - NEW_NOTE_COST;
+            bestTotal = Double.NEGATIVE_INFINITY;
+            int lowestBin = Math.max(0, trace.binAt(frame) - NOTE_RANGE);
+            int highestBin = Math.min(totals.length - 1, trace.binAt(frame) + NOTE_RANGE);
+            for (int bin = lowestBin; bin <= highestBin; bin++) {
+                double before = startOfNewNote;
+                int highestBefore = Math.min(totals.length - 1, bin + MAX_NOTE_DRIFT);
+                for (int from = Math.max(0, bin - MAX_NOTE_DRIFT); from <= highestBefore; from++) {
+                    before = Math.max(before, totals[from]);
+                }
+                newTotals[bin] = before + contrast[frame][bin];
+                bestTotal = Math.max(bestTotal, newTotals[bin]);
+            }
+            totals = newTotals;
+        }
+        return bestTotal;
     }
 }
