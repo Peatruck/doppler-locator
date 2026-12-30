@@ -129,9 +129,9 @@ public final class PlaceSearch {
     }
 
     /** Good candidates for each tone alone, and for each pair of tones together. */
-    private List<Candidate> startingPoints() {
+    private List<StartingPoint> startingPoints() {
         List<List<Candidate>> candidatesByTone = new ArrayList<>();
-        List<Candidate> starts = new ArrayList<>();
+        List<StartingPoint> starts = new ArrayList<>();
         // Each tone has its own shortlist, or short tones, which many flights fit by chance, would crowd out long ones.
         for (int i = 0; i < tones.size(); i++) {
             int tone = i;
@@ -144,6 +144,7 @@ public final class PlaceSearch {
                 .filter(Objects::nonNull)
                 .sorted(Comparator.comparingDouble(Candidate::misfit))
                 .limit(CANDIDATES_PER_TONE)
+                .map(StartingPoint::alone)
                 .toList());
         }
         for (int first = 0; first < tones.size(); first++) {
@@ -154,16 +155,17 @@ public final class PlaceSearch {
         return starts;
     }
 
-    /** Tests a candidate against every tone, then moves it to better points in ever smaller steps. */
-    private Trial improve(Candidate candidate) {
+    /** Tests a starting point against every tone, then moves it to better points in ever smaller steps. */
+    private Trial improve(StartingPoint startingPoint) {
+        Candidate candidate = startingPoint.candidate();
         GeoPoint origin = candidate.place();
         List<List<FlightLeg>> legsNearby = legsNear(candidate);
         Trial best = evaluator.evaluate(origin, candidate.tone(), candidate.clock(), FIRST_CLOCK_REACH, Map.of(),
             legsNearby);
 
         List<List<FlightLeg>> legsChosen = best.tones().stream()
-            .map(tone -> onlyChosenFlight(tone, legsNearby.get(tone.tone()))).toList();
-        if (legsChosen.stream().allMatch(List::isEmpty)) {
+            .map(tone -> legsToFollow(startingPoint, tone, legsNearby.get(tone.tone()))).toList();
+        if (best.tones().stream().noneMatch(HeardTone::isExplained)) {
             return null;
         }
         LocalFrame frame = new LocalFrame(origin);
@@ -194,6 +196,15 @@ public final class PlaceSearch {
         boolean startIsPossible = best.start() >= window.from() - CandidateFinder.CLOCK_MARGIN
             && best.start() <= window.to() + CandidateFinder.CLOCK_MARGIN;
         return startIsPossible ? best : null;
+    }
+
+    /**
+     * Legs of the flight that explains a tone. When none does, the flight paired with the candidate is kept, because
+     * it may fit once the place has moved a little.
+     */
+    private static List<FlightLeg> legsToFollow(StartingPoint startingPoint, HeardTone tone, List<FlightLeg> legs) {
+        return tone.isExplained() ? onlyChosenFlight(tone, legs)
+            : legs.stream().filter(leg -> startingPoint.suggests(leg, tone.tone())).toList();
     }
 
     /** Legs that may explain each tone, allowing for cuts between it and the candidate's own tone. */

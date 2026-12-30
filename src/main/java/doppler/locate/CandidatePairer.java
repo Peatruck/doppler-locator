@@ -38,16 +38,21 @@ final class CandidatePairer {
         }
     }
 
-    private record Pair(Candidate first, double cost) {}
+    private record Pair(StartingPoint start, double cost) {}
 
-    private record FlightsAndMinute(String firstFlight, String secondFlight, long minute) {}
+    /**
+     * Only the best pair in each group is kept. Straight flights fit almost equally well on either side of their
+     * tracks, so the group has a square: without it, a wrong place could push out the right one.
+     */
+    private record Group(String firstFlight, String secondFlight, long minute, Square square) {}
 
     private CandidatePairer() {}
 
     /**
-     * The first tone's candidate from each of the best pairs. The first tone must have been heard before the second.
+     * The best pairs, each starting from the first tone's candidate. The first tone must have been heard before the
+     * second.
      */
-    static List<Candidate> pair(List<Candidate> first, List<Candidate> second, List<Tone> tones) {
+    static List<StartingPoint> pair(List<Candidate> first, List<Candidate> second, List<Tone> tones) {
         if (first.isEmpty() || second.isEmpty()) {
             return List.of();
         }
@@ -59,7 +64,7 @@ final class CandidatePairer {
         for (Candidate candidate : second) {
             secondBySquare.computeIfAbsent(Square.of(candidate.place()), square -> new ArrayList<>()).add(candidate);
         }
-        Map<FlightsAndMinute, Pair> best = new ConcurrentHashMap<>();
+        Map<Group, Pair> best = new ConcurrentHashMap<>();
         first.parallelStream().forEach(one -> {
             for (Square square : Square.of(one.place()).withNeighbours()) {
                 for (Candidate other : secondBySquare.getOrDefault(square, List.of())) {
@@ -67,15 +72,16 @@ final class CandidatePairer {
                     if (lateness < -CLOCK_TOLERANCE || lateness > maxLateness) {
                         continue;
                     }
-                    var key = new FlightsAndMinute(one.leg().flight(), other.leg().flight(),
-                        CandidateFinder.minute(one.clock()));
-                    Pair pair = new Pair(one, cost(one, other, cutBetween ? 0 : lateness));
+                    var key = new Group(one.leg().flight(), other.leg().flight(),
+                        CandidateFinder.minute(one.clock()), Square.of(one.place()));
+                    Pair pair = new Pair(new StartingPoint(one, other),
+                        cost(one, other, cutBetween ? 0 : lateness));
                     best.merge(key, pair, (kept, added) -> kept.cost <= added.cost ? kept : added);
                 }
             }
         });
         return best.values().stream()
-            .sorted(Comparator.comparingDouble(Pair::cost)).limit(MAX_PAIRS).map(Pair::first).toList();
+            .sorted(Comparator.comparingDouble(Pair::cost)).limit(MAX_PAIRS).map(Pair::start).toList();
     }
 
     /** Along a straight track every point fits equally well, so agreement on place and clock decides. */
