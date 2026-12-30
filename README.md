@@ -11,13 +11,33 @@ Give `--from` and `--to` (UTC) instead of `--date` when the time is roughly know
 
 ## How it decides
 
-1. **Scan** (`Scan`, `Hum`): traces propeller tones, counts Doppler passes, spots likely cuts, and tests for mains hum.
-2. **Hum** (`Hum`): if audible, slides the hum's frequency along the NESO grid record to time the recording.
+1. **Scan** (`tone`, `hum`): traces propeller tones, counts Doppler passes, spots likely cuts, and tests for mains hum.
+2. **Hum** (`hum`): if audible, slides the hum's frequency along the NESO grid record to time the recording.
    Hum gives a time only; the whole of Great Britain shares one grid.
-3. **Search** (`Locator`): lays points beside every low, non-jet flight at the distance the pitch curve implies,
+3. **Search** (`locate`): lays points beside every low, non-jet flight at the distance the pitch curve implies,
    predicts the pitch there from the real flight path and ground height, and keeps places that explain all tones at once.
    Two or more passes need no hum.
-4. **Verdict** (`Finder`): *strong* needs a good fit and a clear lead over every other place. Otherwise it says so.
+4. **Verdict** (`locate.Verdict`): *strong* needs a good fit and a clear lead over every other place. Otherwise it says so.
+
+## Code
+
+`Main` runs a command from `cli`. The rest of `src/main/java/doppler` is one package per subject:
+
+| Package | What it does |
+|---|---|
+| `geo` | Positions, map projections and ground heights |
+| `flight` | Reads flight data and gives an aircraft's position and velocity at any moment |
+| `acoustics` | The Doppler shift, and sound blocked by hills |
+| `audio` | Decodes recordings and measures their spectrum |
+| `tone` | Traces propeller tones, and finds passes and cuts |
+| `hum` | Measures mains hum and matches it to the grid record |
+| `locate` | The `find` command's work, from recording to ranked places. Start at `RecordingLocator` |
+| `search` | The `search` and `locate` commands, which match one tone to given flights |
+| `report` | The HTML report. The page itself is in `src/main/resources/doppler/report` |
+| `simulation` | Made-up recordings, for tests and for the `simulate` command |
+
+Every limit and setting is a named constant at the top of the class that uses it.
+`.\build.ps1 test` runs the tests.
 
 ## Data (`doppler-data/uk`, beside this folder)
 

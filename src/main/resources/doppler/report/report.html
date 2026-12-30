@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{fileName}}</title>
+<style>
+{{style}}
+</style>
+</head>
+<body>
+<main>
+<p class=sub>{{fileName}} · {{category}}</p>
+<div class="badge {{badgeStyle}}"><i aria-hidden=true>{{badgeIcon}}</i>{{badgeText}}</div>
+<h1>{{headline}}</h1>
+<p>{{detail}}</p>
+{{notes}}
+<div class=tiles>{{tiles}}</div>
+<div class=maps id=maps></div>
+<div id=charts></div>
+<section id=places>
+<h2>Places that fit best</h2>
+<p class=sub>{{searched}} A lower misfit is better.</p>
+<div class=scroll>
+<table>
+<thead><tr><th>#</th><th>Latitude, longitude</th><th>Recording began</th><th>Misfit</th><th>Tones explained</th><th>Silent aircraft</th><th>Flights</th></tr></thead>
+<tbody>{{placeRows}}</tbody>
+</table>
+</div>
+<p class=sub>“Silent aircraft” are low flights that should have been heard there but were not. Flights: adsb.lol contributors (ODbL). Heights: Terrain Tiles on AWS. Mains frequency: NESO.</p>
+</section>
+</main>
+<div id=tooltip role=status></div>
+<script>
+const reportData = {{data}};
+{{script}}
+</script>
+</body>
+</html>
