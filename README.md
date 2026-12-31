@@ -1,5 +1,7 @@
 # Doppler locator (UK proof of concept)
 
+**Made public as doppler curves are not audible in many real world videos so usage is limited. I take no responsibility for usage or modification to this code base**
+
 Works out where and when a video was recorded from its sound: aircraft passing by, and mains hum.
 
 ```powershell
